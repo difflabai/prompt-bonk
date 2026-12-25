@@ -22,7 +22,7 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@dsnp/parquetjs": "^1.8.7"
+    "@dsnp/parquetjs": "^1.8.8"
   },
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
