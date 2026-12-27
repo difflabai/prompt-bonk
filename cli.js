@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { scan as _baseScan, createPipeline } from './scanner.js';
-import { readFileSync } from 'fs';
-import { installSkill, uninstallSkill, listSkills, loadSkills, buildPreScanPipeline } from './skills.js';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { installSkill, uninstallSkill, listSkills, createSkillScanner } from './skills.js';
 
 // ---------------------------------------------------------------------------
 // CLI — scan text from stdin, file, or argument
@@ -10,11 +10,57 @@ import { installSkill, uninstallSkill, listSkills, loadSkills, buildPreScanPipel
 // ---------------------------------------------------------------------------
 
 const args = process.argv.slice(2);
+
+// A skill command must be explicit. Use -- to scan literal positional text.
+if (args[0] === 'skill' && args.length > 1 && !args.includes('--help') && !args.includes('-h')) {
+  try {
+    const { values, positionals } = parseArgs({
+      args: args.slice(1),
+      allowPositionals: true,
+      options: {
+        'skills-dir': { type: 'string' },
+        json: { type: 'boolean', short: 'j' },
+      },
+    });
+    const [command, target] = positionals;
+    const skillsDir = values['skills-dir'];
+    if (skillsDir === '') throw new Error('Expected a skills directory');
+    if (['list', 'ls'].includes(command) && positionals.length === 1) {
+      const skills = listSkills(skillsDir);
+      if (values.json) console.log(JSON.stringify(skills, null, 2));
+      else if (!skills.length) console.log('No skills installed.');
+      else {
+        for (const skill of skills) {
+          console.log(`${skill.slug} (${skill.name}) — ${skill.description || '(no description)'}`);
+          console.log(`  path: ${skill.path}  transform: ${skill.transform || 'none'}`);
+        }
+      }
+    } else if (command === 'install' && positionals.length === 2) {
+      const result = installSkill(target, { skillsDir });
+      if (!result.ok) throw new Error(result.error);
+      console.log(`Installed: ${result.path}`);
+    } else if (['uninstall', 'remove'].includes(command) && positionals.length === 2) {
+      const result = uninstallSkill(target, { skillsDir });
+      if (!result.ok) throw new Error(result.error);
+      console.log(`Uninstalled: ${target}`);
+    } else {
+      throw new Error('Use skill install <source>, skill uninstall <slug> or skill list');
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(`Error: ${error.message}`);
+    process.exit(2);
+  }
+}
+
 const flags = {};
 const positional = [];
 
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--threshold' || args[i] === '-t') {
+  if (args[i] === '--') {
+    positional.push(...args.slice(i + 1));
+    break;
+  } else if (args[i] === '--threshold' || args[i] === '-t') {
     flags.threshold = parseFloat(args[++i]);
   } else if (args[i] === '--fast' || args[i] === '-f') {
     flags.fast = true;
@@ -24,8 +70,14 @@ for (let i = 0; i < args.length; i++) {
     flags.quiet = true;
   } else if (args[i] === '--file') {
     flags.file = args[++i];
+  } else if (args[i] === '--skills') {
+    flags.skills = true;
   } else if (args[i] === '--skills-dir') {
     flags.skillsDir = args[++i];
+    if (!flags.skillsDir || flags.skillsDir.startsWith('-')) {
+      console.error('Error: --skills-dir requires a directory');
+      process.exit(2);
+    }
   } else if (args[i] === '--no-skills') {
     flags.noSkills = true;
   } else if (args[i] === '--help' || args[i] === '-h') {
@@ -42,11 +94,13 @@ Scan Options:
   --json, -j           Output full JSON result
   --quiet, -q          Exit code only (0=safe, 1=injection)
   --file <path>        Read text from file
-  --skills-dir <path>  Skills directory (default: ./skills)
-  --no-skills          Disable skill pipeline
+  --skills             Enable built-in skill normalizers (off by default)
+  --no-skills          Disable normalizers even if --skills is set
+  --skills-dir <path>  Directory for scans and skill commands (default: ./skills)
+  --help, -h           Show this help
 
 Skill Management:
-  prompt-bonk skill install <slug|url>   Install an openclaw skill
+  prompt-bonk skill install <slug|url>   Import a ClawHub or Git manifest
   prompt-bonk skill uninstall <slug>     Remove a skill
   prompt-bonk skill list                 List installed skills
 
@@ -57,85 +111,6 @@ Exit codes:
     process.exit(0);
   } else if (!args[i].startsWith('-')) {
     positional.push(args[i]);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Skill subcommands
-// ---------------------------------------------------------------------------
-
-if (positional[0] === 'skill') {
-  const subcmd = positional[1];
-  const skillsDir = flags.skillsDir;
-
-  if (subcmd === 'install') {
-    const slug = positional[2];
-    if (!slug) {
-      console.error('Error: skill install requires a slug or URL');
-      process.exit(2);
-    }
-    const result = installSkill(slug, { skillsDir, force: flags.fast });
-    if (result.ok) {
-      console.log(`Installed: ${slug} -> ${result.path}`);
-      if (result.error) console.log(`  Note: ${result.error}`);
-    } else {
-      console.error(`Failed to install "${slug}": ${result.error}`);
-      process.exit(2);
-    }
-    process.exit(0);
-  }
-
-  if (subcmd === 'uninstall' || subcmd === 'remove') {
-    const slug = positional[2];
-    if (!slug) {
-      console.error('Error: skill uninstall requires a slug');
-      process.exit(2);
-    }
-    const result = uninstallSkill(slug, { skillsDir });
-    if (result.ok) {
-      console.log(`Uninstalled: ${slug}`);
-    } else {
-      console.error(`Failed: ${result.error}`);
-      process.exit(2);
-    }
-    process.exit(0);
-  }
-
-  if (subcmd === 'list' || subcmd === 'ls') {
-    const skills = listSkills(skillsDir);
-    if (skills.length === 0) {
-      console.log('No skills installed.');
-    } else {
-      if (flags.json) {
-        console.log(JSON.stringify(skills, null, 2));
-      } else {
-        console.log(`\n  Installed skills (${skills.length}):\n`);
-        for (const s of skills) {
-          console.log(`    ${s.name} — ${s.description || '(no description)'}`);
-          console.log(`      path: ${s.path}  hooks: ${s.hookCount}`);
-        }
-        console.log();
-      }
-    }
-    process.exit(0);
-  }
-
-  console.error(`Unknown skill command: ${subcmd}\nUse: skill install|uninstall|list`);
-  process.exit(2);
-}
-
-// ---------------------------------------------------------------------------
-// Build scan function (with or without skill pipeline)
-// ---------------------------------------------------------------------------
-
-let scan = _baseScan;
-
-if (!flags.noSkills) {
-  const skills = loadSkills(flags.skillsDir);
-  if (skills.length > 0) {
-    const pipeline = buildPreScanPipeline(skills);
-    const pipelined = createPipeline(pipeline);
-    scan = pipelined.scan;
   }
 }
 
@@ -167,6 +142,10 @@ async function getText() {
 }
 
 try {
+  const scan = createSkillScanner({
+    enabled: flags.skills && !flags.noSkills,
+    skillsDir: flags.skillsDir,
+  });
   const text = await getText();
   const result = scan(text, {
     threshold: flags.threshold,
@@ -206,8 +185,8 @@ try {
     if (result.skills && result.skills.length > 0) {
       console.log(`\n  Skills pipeline:`);
       for (const s of result.skills) {
-        const status = s.error ? `error: ${s.error}` : s.transformed ? 'transformed' : 'pass-through';
-        console.log(`    ${s.skill}: ${status}`);
+        const status = s.transformed ? 'transformed' : 'pass-through';
+        console.log(`    ${s.skill} (${s.transform}): ${status}`);
       }
     }
 

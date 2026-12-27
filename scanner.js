@@ -4542,19 +4542,23 @@ export function isInjection(text, threshold = 0.50) {
 }
 
 /**
- * Create a scan function with a pre-scan pipeline injected in front.
- * Skills run BEFORE the security scanner — they can transform, normalize,
- * or enrich text before pattern matching occurs.
- *
- * @param {function(string): { text: string, skillMeta: Array }} preScanPipeline
- * @returns {{ scan: function, isInjection: function }}
+ * Wrap the scanner with a trusted, application-provided text normalizer.
+ * Always scan the original input. Normalize only for an additional scan,
+ * preferring a block over any pass even in fast mode or with a custom threshold.
  */
 export function createPipeline(preScanPipeline) {
   function pipelineScan(text, options = {}) {
+    const original = scan(text, options);
+    if (!text || typeof text !== 'string') return original;
     const { text: processed, skillMeta } = preScanPipeline(text);
-    const result = scan(processed, options);
-    result.skills = skillMeta;
-    return result;
+    let result = original;
+    if (typeof processed === 'string' && processed !== text) {
+      const extra = scan(processed, options);
+      if (original.safe !== extra.safe ? original.safe : extra.score > original.score) {
+        result = extra;
+      }
+    }
+    return { ...result, skills: skillMeta };
   }
 
   function pipelineIsInjection(text, threshold = 0.50) {
