@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn, execSync } from 'child_process';
-import { scan } from './scanner.js';
+import { createSkillScanner } from './skills.js';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -84,6 +84,12 @@ function shellQuote(s) {
   return "'" + s.replace(/'/g, "'\\''") + "'";
 }
 
+// Only the operator can enable built-in normalizers, never an ATS payload.
+const scan = createSkillScanner({
+  enabled: process.env.PROMPT_BONK_SKILLS === '1',
+  skillsDir: process.env.PROMPT_BONK_SKILLS_DIR || undefined,
+});
+
 // ---------------------------------------------------------------------------
 // Task processing
 // ---------------------------------------------------------------------------
@@ -141,6 +147,7 @@ function processTask(taskId) {
         description: m.description,
         matched: m.matched.slice(0, 200),
       })),
+      ...(result.skills && { skills: result.skills }),
       structural_score: result.structural.score,
       structural_signals: result.structural.signals,
       scan_ms: elapsed,

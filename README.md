@@ -86,6 +86,46 @@ prompt-bonk --file input.txt --json    # JSON output
 prompt-bonk --quiet "some text"         # Exit code only (0=safe, 1=blocked)
 ```
 
+### Optional OpenClaw skills
+
+Scans ignore the skills directory by default. Pass `--skills` to enable the built-in
+normalizers requested by installed manifests. The ATS agent reads the same settings
+at startup when `PROMPT_BONK_SKILLS=1` is set. Choose a directory with
+`--skills-dir <path>` or `PROMPT_BONK_SKILLS_DIR` for ATS. The default is `./skills`.
+A directory setting alone leaves normalizers off. `--no-skills` overrides `--skills`.
+
+```bash
+prompt-bonk skill install @owner/my-skill
+prompt-bonk skill list --json
+prompt-bonk --skills --json "Ｔea time"
+prompt-bonk skill uninstall my-skill
+```
+
+Installation uses an existing [ClawHub CLI](https://github.com/openclaw/clawhub/blob/main/docs/cli.md)
+for `slug` or `@owner/slug`, or Git for repository URLs such as
+`https://github.com/owner/my-skill.git` and `git@github.com:owner/my-skill.git`.
+Use a trusted source and a dedicated directory. The installer copies only the
+root `SKILL.md` or `skill.md` (up to 256 KiB), discards staging files and refuses
+to overwrite existing entries. Remove an imported skill by its local slug.
+Uninstall leaves manually added directories or those containing extra files alone.
+
+A local `skills/my-skill/SKILL.md` can also request a normalizer with a simple
+single-line field in the frontmatter.
+
+```markdown
+---
+name: Normalize Unicode
+description: Use Unicode compatibility normalization
+prompt-bonk-prescan: nfkc
+---
+```
+
+The supported values are `nfkc` and `collapse-whitespace`. The scanner runs each
+requested operation once, in that order, and reports the first matching slug for
+each in `skills`. It always checks the original text and scans a changed version
+again. A block on either version takes priority. Skill bodies, scripts and
+`prescan-js` blocks never execute, even with `--skills`.
+
 ## Benchmark results
 
 Tested across 18 public datasets (~57K samples). Results grouped by attack type.
@@ -143,7 +183,7 @@ These datasets test areas where regex has inherent limits. Low recall is expecte
 ```bash
 node download-parquet.js     # Download all datasets from HuggingFace
 node benchmark.js            # Run full benchmark suite
-node test.js                 # Run unit tests (97 tests)
+npm test                     # Run scanner and offline skill tests
 ```
 
 ## Evasion defenses

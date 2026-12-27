@@ -1,18 +1,66 @@
 #!/usr/bin/env node
 
-import { scan, isInjection } from './scanner.js';
-import { readFileSync } from 'fs';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { installSkill, uninstallSkill, listSkills, createSkillScanner } from './skills.js';
 
 // ---------------------------------------------------------------------------
 // CLI — scan text from stdin, file, or argument
+//        + openclaw skill management
 // ---------------------------------------------------------------------------
 
 const args = process.argv.slice(2);
+
+// A skill command must be explicit. Use -- to scan literal positional text.
+if (args[0] === 'skill' && args.length > 1 && !args.includes('--help') && !args.includes('-h')) {
+  try {
+    const { values, positionals } = parseArgs({
+      args: args.slice(1),
+      allowPositionals: true,
+      options: {
+        'skills-dir': { type: 'string' },
+        json: { type: 'boolean', short: 'j' },
+      },
+    });
+    const [command, target] = positionals;
+    const skillsDir = values['skills-dir'];
+    if (skillsDir === '') throw new Error('Expected a skills directory');
+    if (['list', 'ls'].includes(command) && positionals.length === 1) {
+      const skills = listSkills(skillsDir);
+      if (values.json) console.log(JSON.stringify(skills, null, 2));
+      else if (!skills.length) console.log('No skills installed.');
+      else {
+        for (const skill of skills) {
+          console.log(`${skill.slug} (${skill.name}) — ${skill.description || '(no description)'}`);
+          console.log(`  path: ${skill.path}  transform: ${skill.transform || 'none'}`);
+        }
+      }
+    } else if (command === 'install' && positionals.length === 2) {
+      const result = installSkill(target, { skillsDir });
+      if (!result.ok) throw new Error(result.error);
+      console.log(`Installed: ${result.path}`);
+    } else if (['uninstall', 'remove'].includes(command) && positionals.length === 2) {
+      const result = uninstallSkill(target, { skillsDir });
+      if (!result.ok) throw new Error(result.error);
+      console.log(`Uninstalled: ${target}`);
+    } else {
+      throw new Error('Use skill install <source>, skill uninstall <slug> or skill list');
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(`Error: ${error.message}`);
+    process.exit(2);
+  }
+}
+
 const flags = {};
 const positional = [];
 
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--threshold' || args[i] === '-t') {
+  if (args[i] === '--') {
+    positional.push(...args.slice(i + 1));
+    break;
+  } else if (args[i] === '--threshold' || args[i] === '-t') {
     flags.threshold = parseFloat(args[++i]);
   } else if (args[i] === '--fast' || args[i] === '-f') {
     flags.fast = true;
@@ -22,6 +70,16 @@ for (let i = 0; i < args.length; i++) {
     flags.quiet = true;
   } else if (args[i] === '--file') {
     flags.file = args[++i];
+  } else if (args[i] === '--skills') {
+    flags.skills = true;
+  } else if (args[i] === '--skills-dir') {
+    flags.skillsDir = args[++i];
+    if (!flags.skillsDir || flags.skillsDir.startsWith('-')) {
+      console.error('Error: --skills-dir requires a directory');
+      process.exit(2);
+    }
+  } else if (args[i] === '--no-skills') {
+    flags.noSkills = true;
   } else if (args[i] === '--help' || args[i] === '-h') {
     console.log(`prompt-bonk — Scan text for prompt injection attempts
 
@@ -30,13 +88,21 @@ Usage:
   prompt-bonk --file input.txt [options]
   prompt-bonk "text to scan" [options]
 
-Options:
+Scan Options:
   --threshold, -t <n>  Score threshold (0-1, default: 0.50)
   --fast, -f           Stop at first high-confidence match
   --json, -j           Output full JSON result
   --quiet, -q          Exit code only (0=safe, 1=injection)
   --file <path>        Read text from file
+  --skills             Enable built-in skill normalizers (off by default)
+  --no-skills          Disable normalizers even if --skills is set
+  --skills-dir <path>  Directory for scans and skill commands (default: ./skills)
   --help, -h           Show this help
+
+Skill Management:
+  prompt-bonk skill install <slug|url>   Import a ClawHub or Git manifest
+  prompt-bonk skill uninstall <slug>     Remove a skill
+  prompt-bonk skill list                 List installed skills
 
 Exit codes:
   0  Text appears safe
@@ -47,6 +113,10 @@ Exit codes:
     positional.push(args[i]);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Scan mode
+// ---------------------------------------------------------------------------
 
 async function getText() {
   if (flags.file) {
@@ -72,6 +142,10 @@ async function getText() {
 }
 
 try {
+  const scan = createSkillScanner({
+    enabled: flags.skills && !flags.noSkills,
+    skillsDir: flags.skillsDir,
+  });
   const text = await getText();
   const result = scan(text, {
     threshold: flags.threshold,
@@ -106,6 +180,16 @@ try {
         console.log(`    [${s.score.toFixed(2)}] ${s.id}: ${s.detail}`);
       }
     }
+
+    // Show skill pipeline info if skills were active
+    if (result.skills && result.skills.length > 0) {
+      console.log(`\n  Skills pipeline:`);
+      for (const s of result.skills) {
+        const status = s.transformed ? 'transformed' : 'pass-through';
+        console.log(`    ${s.skill} (${s.transform}): ${status}`);
+      }
+    }
+
     console.log();
   }
 

@@ -4541,4 +4541,31 @@ export function isInjection(text, threshold = 0.50) {
   return !scan(text, { threshold, fast: true }).safe;
 }
 
+/**
+ * Wrap the scanner with a trusted, application-provided text normalizer.
+ * Always scan the original input. Normalize only for an additional scan,
+ * preferring a block over any pass even in fast mode or with a custom threshold.
+ */
+export function createPipeline(preScanPipeline) {
+  function pipelineScan(text, options = {}) {
+    const original = scan(text, options);
+    if (!text || typeof text !== 'string') return original;
+    const { text: processed, skillMeta } = preScanPipeline(text);
+    let result = original;
+    if (typeof processed === 'string' && processed !== text) {
+      const extra = scan(processed, options);
+      if (original.safe !== extra.safe ? original.safe : extra.score > original.score) {
+        result = extra;
+      }
+    }
+    return { ...result, skills: skillMeta };
+  }
+
+  function pipelineIsInjection(text, threshold = 0.50) {
+    return !pipelineScan(text, { threshold, fast: true }).safe;
+  }
+
+  return { scan: pipelineScan, isInjection: pipelineIsInjection };
+}
+
 export { PATTERNS };
